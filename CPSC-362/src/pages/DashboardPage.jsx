@@ -22,7 +22,7 @@ export default function DashboardPage({ profile, onLogout }) {
   return (
     <main className="page">
       <section className="card" aria-labelledby="dashboard-title">
-        <p className="eyebrow">Fullerton Health Network</p>
+        <p className="eyebrow">TuffyHealth Network</p>
         <h1 id="dashboard-title">Logged in as {profile.username}</h1>
         <p>Account type: {roleName}</p>
         <p className="template-note">
