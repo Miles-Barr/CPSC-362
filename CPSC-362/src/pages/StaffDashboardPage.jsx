@@ -167,9 +167,9 @@ export default function StaffDashboardPage({ profile, onLogout }) {
   return (
     <div className="patient-portal staff-portal">
       <aside className="portal-sidebar">
-        <a className="portal-brand" href="#overview" aria-label="Fullerton Health Network home">
+        <a className="portal-brand" href="#overview" aria-label="TuffyHealth Network home">
           <span className="brand-mark" aria-hidden="true">+</span>
-          <span><strong>Fullerton Health</strong><small>Staff operations</small></span>
+          <span><strong>TuffyHealth</strong><small>Staff operations</small></span>
         </a>
 
         <nav className="portal-nav" aria-label="Staff dashboard navigation">

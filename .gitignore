@@ -2,3 +2,9 @@
 backend/build/
 backend/.env
 
+# Local editor settings
+/.vscode/
+
+# Unused local design asset
+/CPSC-362/src/assets/stethoscope-svgrepo-com.svg
+
