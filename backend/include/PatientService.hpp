@@ -17,6 +17,9 @@ class PatientService {
   [[nodiscard]] nlohmann::json doctorPatientDashboard(
       const std::string& doctorProfileId,
       const std::string& patientId) const;
+  [[nodiscard]] nlohmann::json updateDoctorPatientDetails(
+      const std::string& doctorProfileId, const std::string& patientId,
+      const nlohmann::json& input) const;
   [[nodiscard]] nlohmann::json createPrescription(
       const std::string& doctorProfileId, const std::string& patientId,
       const nlohmann::json& input) const;
@@ -34,6 +37,7 @@ class PatientService {
       DatabaseConnection& connection, const std::string& doctorProfileId,
       const std::string& patientId);
   static nlohmann::json loadDashboard(DatabaseConnection& connection,
-                                      const std::string& patientId);
+                                      const std::string& patientId,
+                                      bool includeDoctorDetails = false);
 };
 

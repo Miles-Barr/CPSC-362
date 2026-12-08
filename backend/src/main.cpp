@@ -119,6 +119,18 @@ int main() {
               });
         });
 
+    server.Patch(
+        R"(/api/doctor/patients/([0-9a-fA-F-]+)/details)",
+        [&](const httplib::Request& request, httplib::Response& response) {
+          const std::string patientId = request.matches[1];
+          authenticatedRequest(
+              request, response, config, auth,
+              [&](const AuthenticatedUser& user) {
+                return patients.updateDoctorPatientDetails(user.id, patientId,
+                                                           parseBody(request));
+              });
+        });
+
     server.Post(
         R"(/api/doctor/patients/([0-9a-fA-F-]+)/prescriptions)",
         [&](const httplib::Request& request, httplib::Response& response) {

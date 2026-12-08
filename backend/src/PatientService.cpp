@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cctype>
 #include <optional>
+#include <regex>
 #include <string>
 
 namespace {
@@ -77,6 +78,55 @@ std::optional<std::string> optionalStatus(const json& input) {
   }
   return status;
 }
+
+std::optional<std::string> editableText(const json& section, const char* field,
+                                        std::size_t limit) {
+  if (section.is_object() && section.contains(field) && section[field].is_string()) {
+    auto value = trim(section[field].get<std::string>());
+    if (value.size() <= limit && value.find('\0') == std::string::npos) {
+      if (!value.empty()) return value;
+      return std::nullopt;
+    }
+  }
+  throw ApiError(400, std::string(field) + " must be text within the length limit.");
+}
+
+std::string recordId(const json& section, const char* field) {
+  if (!section.is_object()) throw ApiError(400, "Invalid patient record section.");
+  const auto value = requiredText(section, field, 36);
+  static const std::regex uuid(
+      "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
+  if (!std::regex_match(value, uuid)) {
+    throw ApiError(400, std::string(field) + " must be a valid record ID.");
+  }
+  return value;
+}
+
+std::optional<std::string> vitalValue(const json& section, const char* field,
+                                      double minimum, double maximum,
+                                      bool wholeNumber = false) {
+  if (!section.contains(field)) throw ApiError(400, std::string(field) + " is required.");
+  const auto& value = section[field];
+  if (value.is_null()) return std::nullopt;
+  if (!value.is_number() || (wholeNumber && !value.is_number_integer()) ||
+      value.get<double>() < minimum || value.get<double>() > maximum) {
+    throw ApiError(400, std::string(field) + " is outside the allowed range or format.");
+  }
+  return value.dump();
+}
+
+PgResult lastCompletedVisit(DatabaseConnection& connection,
+                            const std::string& patientId) {
+  return connection.query(
+      R"sql(
+        select id::text as id, starts_at::text as starts_at
+        from public.appointments
+        where patient_id = $1::uuid and status = 'completed' and starts_at <= now()
+        order by starts_at desc, id desc
+        limit 1
+      )sql",
+      {patientId});
+}
 }  // namespace
 
 PatientService::PatientService(const Database& database) : database_(database) {}
@@ -124,12 +174,15 @@ std::string PatientService::requireAssignedPatient(
 }
 
 nlohmann::json PatientService::loadDashboard(DatabaseConnection& connection,
-                                             const std::string& patientId) {
+                                             const std::string& patientId,
+                                             bool includeDoctorDetails) {
   const PgResult patient = connection.query(
       R"sql(
-        select id::text as id, display_name, date_of_birth::text as date_of_birth
-        from public.patients
-        where id = $1::uuid
+        select patient.id::text as id,
+               patient.display_name,
+               patient.date_of_birth::text as date_of_birth
+        from public.patients patient
+        where patient.id = $1::uuid
       )sql",
       {patientId});
   if (patient.rows() == 0) {
@@ -155,17 +208,20 @@ nlohmann::json PatientService::loadDashboard(DatabaseConnection& connection,
                a.visit_type,
                a.location,
                a.status,
+               a.reason,
                coalesce(d.display_name, 'Provider pending') as provider,
                coalesce(d.specialty, a.visit_type) as specialty
         from public.appointments a
         left join public.doctors d on d.id = a.doctor_id
         where a.patient_id = $1::uuid
           and a.status = 'scheduled'
-          and a.starts_at >= now()
-        order by a.starts_at
+          and a.starts_at >= now() - ($2::int * interval '1 hour')
+        order by case when a.starts_at <= now() then 0 else 1 end,
+                 case when a.starts_at <= now() then a.starts_at end desc,
+                 a.starts_at asc, a.id
         limit 1
       )sql",
-      {patientId});
+      {patientId, includeDoctorDetails ? "8" : "0"});
   if (upcoming.rows() > 0) {
     dashboard["upcomingAppointment"] = {
         {"id", upcoming.value(0, "id")},
@@ -175,6 +231,7 @@ nlohmann::json PatientService::loadDashboard(DatabaseConnection& connection,
         {"provider", upcoming.value(0, "provider")},
         {"location", nullableText(upcoming, 0, "location")},
         {"status", upcoming.value(0, "status")},
+        {"reason", nullableText(upcoming, 0, "reason")},
     };
   }
 
@@ -259,6 +316,8 @@ nlohmann::json PatientService::loadDashboard(DatabaseConnection& connection,
         select h.allergies,
                h.blood_type,
                h.insurance,
+               h.medical_history,
+               h.surgical_history,
                d.display_name as primary_provider
         from public.patient_health_summaries h
         left join public.doctors d on d.id = h.primary_doctor_id
@@ -271,6 +330,69 @@ nlohmann::json PatientService::loadDashboard(DatabaseConnection& connection,
         {"bloodType", nullableText(health, 0, "blood_type")},
         {"primaryCareProvider", nullableText(health, 0, "primary_provider")},
         {"insurance", nullableText(health, 0, "insurance")},
+        {"medicalHistory", nullableText(health, 0, "medical_history")},
+        {"surgicalHistory", nullableText(health, 0, "surgical_history")},
+    };
+  }
+
+  if (!includeDoctorDetails) return dashboard;
+
+  const PgResult contact = connection.query(
+      R"sql(
+        select patient.phone, patient.address,
+               nullif(coalesce(patient.contact_email, auth_user.email), '') as email
+        from public.patients patient
+        left join auth.users auth_user on auth_user.id = patient.profile_id
+        where patient.id = $1::uuid
+      )sql",
+      {patientId});
+  if (contact.rows() > 0) {
+    dashboard["patient"]["contact"] = {
+        {"email", nullableText(contact, 0, "email")},
+        {"phone", nullableText(contact, 0, "phone")},
+        {"address", nullableText(contact, 0, "address")},
+    };
+  }
+
+  dashboard["lastCompletedVisit"] = nullptr;
+  dashboard["latestVitals"] = nullptr;
+  const PgResult visit = lastCompletedVisit(connection, patientId);
+  if (visit.rows() == 0) return dashboard;
+  const auto appointmentId = visit.value(0, "id");
+  dashboard["lastCompletedVisit"] = {
+      {"id", appointmentId}, {"startsAt", visit.value(0, "starts_at")},
+  };
+
+  const PgResult vitals = connection.query(
+      R"sql(
+        select id::text as id, recorded_at::text as recorded_at,
+               systolic_mmhg::text as systolic_mmhg,
+               diastolic_mmhg::text as diastolic_mmhg,
+               heart_rate_bpm::text as heart_rate_bpm,
+               respiratory_rate_bpm::text as respiratory_rate_bpm,
+               temperature_f::text as temperature_f,
+               oxygen_saturation_percent::text as oxygen_saturation_percent,
+               height_inches::text as height_inches,
+               weight_pounds::text as weight_pounds
+        from public.patient_vitals
+        where patient_id = $1::uuid and appointment_id = $2::uuid
+        order by recorded_at desc, id desc
+        limit 1
+      )sql",
+      {patientId, appointmentId});
+  if (vitals.rows() > 0) {
+    dashboard["latestVitals"] = {
+        {"id", vitals.value(0, "id")},
+        {"recordedAt", vitals.value(0, "recorded_at")},
+        {"systolic", nullableText(vitals, 0, "systolic_mmhg")},
+        {"diastolic", nullableText(vitals, 0, "diastolic_mmhg")},
+        {"heartRate", nullableText(vitals, 0, "heart_rate_bpm")},
+        {"respiratoryRate", nullableText(vitals, 0, "respiratory_rate_bpm")},
+        {"temperatureF", nullableText(vitals, 0, "temperature_f")},
+        {"oxygenSaturation",
+         nullableText(vitals, 0, "oxygen_saturation_percent")},
+        {"heightInches", nullableText(vitals, 0, "height_inches")},
+        {"weightPounds", nullableText(vitals, 0, "weight_pounds")},
     };
   }
 
@@ -314,7 +436,151 @@ nlohmann::json PatientService::doctorPatientDashboard(
     const std::string& doctorProfileId, const std::string& patientId) const {
   DatabaseConnection connection = database_.connect();
   requireAssignedPatient(connection, doctorProfileId, patientId);
-  return loadDashboard(connection, patientId);
+  return loadDashboard(connection, patientId, true);
+}
+
+nlohmann::json PatientService::updateDoctorPatientDetails(
+    const std::string& doctorProfileId, const std::string& patientId,
+    const json& input) const {
+  recordId(json{{"patientId", patientId}}, "patientId");
+  DatabaseConnection connection = database_.connect();
+  connection.begin();
+  try {
+    // Keep the account and assignment valid through commit. Serialize edits
+    // for the same patient, including edits to the latest vitals.
+    const PgResult access = connection.query(
+        R"sql(
+          select d.id::text as doctor_id
+          from public.doctors d
+          join public.profiles clinician on clinician.id = d.profile_id
+          join public.doctor_patients assignment on assignment.doctor_id = d.id
+          join public.patients patient on patient.id = assignment.patient_id
+          join public.profiles account on account.id = patient.profile_id
+          where clinician.id = $1::uuid and clinician.role = 'doctor'
+            and clinician.active and assignment.active and patient.id = $2::uuid
+            and account.role = 'patient' and account.active
+          for share of clinician, assignment, account
+          for no key update of patient
+        )sql",
+        {doctorProfileId, patientId});
+    if (access.rows() == 0) {
+      throw ApiError(403, "An active patient assignment is required to edit this record.");
+    }
+
+    json sections = json::array();
+    if (input.contains("history")) {
+      const auto& history = input["history"];
+      connection.query(
+          R"sql(
+            insert into public.patient_health_summaries
+              (patient_id, allergies, medical_history, surgical_history)
+            values ($1::uuid, $2, $3, $4)
+            on conflict (patient_id) do update
+              set allergies = excluded.allergies,
+                  medical_history = excluded.medical_history,
+                  surgical_history = excluded.surgical_history
+          )sql",
+          {patientId, editableText(history, "allergies", 1000),
+           editableText(history, "medicalHistory", 4000),
+           editableText(history, "surgicalHistory", 4000)});
+      sections.push_back("history");
+    }
+
+    if (input.contains("contact")) {
+      const auto& contact = input["contact"];
+      const auto email = editableText(contact, "email", 254);
+      static const std::regex emailPattern(R"([^@\s]+@[^@\s]+)");
+      if (email && !std::regex_match(*email, emailPattern)) {
+        throw ApiError(400, "Enter a valid contact email address.");
+      }
+      connection.query(
+          "update public.patients set contact_email = $2, phone = $3, address = $4 "
+          "where id = $1::uuid",
+          {patientId, email.value_or(""), editableText(contact, "phone", 50),
+           editableText(contact, "address", 500)});
+      sections.push_back("contact");
+    }
+
+    if (input.contains("appointment")) {
+      const auto& appointment = input["appointment"];
+      const auto saved = connection.query(
+          R"sql(
+            update public.appointments set reason = $3
+            where id = $2::uuid and patient_id = $1::uuid and status = 'scheduled'
+              and starts_at >= now() - interval '8 hours'
+            returning id
+          )sql",
+          {patientId, recordId(appointment, "id"), editableText(appointment, "reason", 1000)});
+      if (saved.rows() == 0) {
+        throw ApiError(409, "This appointment is no longer available. Reload the patient record.");
+      }
+      sections.push_back("appointment");
+    }
+
+    if (input.contains("vitals")) {
+      const auto& vitals = input["vitals"];
+      const auto appointmentId = recordId(vitals, "appointmentId");
+      const auto visit = lastCompletedVisit(connection, patientId);
+      if (visit.rows() == 0 || visit.value(0, "id") != appointmentId) {
+        throw ApiError(409, "The last completed visit changed. Reload the patient record.");
+      }
+
+      const auto previous = connection.query(
+          R"sql(
+            select id::text as id from public.patient_vitals
+            where patient_id = $1::uuid and appointment_id = $2::uuid
+            order by recorded_at desc, id desc limit 1
+          )sql",
+          {patientId, appointmentId});
+      const auto currentId = previous.rows() > 0 ? json(previous.value(0, "id")) : json(nullptr);
+      if (!vitals.contains("previousId") || vitals["previousId"] != currentId) {
+        throw ApiError(409, "Vitals were updated. Reload the patient record before editing.");
+      }
+      const SqlParameters measurements = {
+          vitalValue(vitals, "systolic", 40, 300, true),
+          vitalValue(vitals, "diastolic", 20, 200, true),
+          vitalValue(vitals, "heartRate", 20, 300, true),
+          vitalValue(vitals, "respiratoryRate", 5, 80, true),
+          vitalValue(vitals, "temperatureF", 80, 115),
+          vitalValue(vitals, "oxygenSaturation", 0, 100),
+          vitalValue(vitals, "heightInches", 1, 120),
+          vitalValue(vitals, "weightPounds", 1, 1500),
+      };
+      if (std::none_of(measurements.begin(), measurements.end(),
+                       [](const auto& value) { return value.has_value(); })) {
+        throw ApiError(400, "Enter at least one vital measurement.");
+      }
+      SqlParameters parameters = {patientId, appointmentId, access.value(0, "doctor_id")};
+      parameters.insert(parameters.end(), measurements.begin(), measurements.end());
+      connection.query(
+          R"sql(
+            insert into public.patient_vitals
+              (patient_id, appointment_id, recorded_by, recorded_at,
+               systolic_mmhg, diastolic_mmhg, heart_rate_bpm, respiratory_rate_bpm,
+               temperature_f, oxygen_saturation_percent, height_inches, weight_pounds)
+            values ($1::uuid, $2::uuid, $3::uuid, clock_timestamp(),
+                    $4::smallint, $5::smallint, $6::smallint, $7::smallint,
+                    $8::numeric, $9::numeric, $10::numeric, $11::numeric)
+          )sql",
+          parameters);
+      sections.push_back("vitals");
+    }
+
+    if (sections.empty()) throw ApiError(400, "Provide at least one section to update.");
+    connection.query(
+        R"sql(
+          insert into public.audit_logs
+            (actor_profile_id, action, entity_type, entity_id, patient_id, metadata)
+          values ($1::uuid, 'patient.details_updated', 'patient', $2::uuid,
+                  $2::uuid, $3::jsonb)
+        )sql",
+        {doctorProfileId, patientId, json{{"sections", sections}}.dump()});
+    connection.commit();
+    return {{"status", "updated"}};
+  } catch (...) {
+    connection.rollback();
+    throw;
+  }
 }
 
 nlohmann::json PatientService::createPrescription(

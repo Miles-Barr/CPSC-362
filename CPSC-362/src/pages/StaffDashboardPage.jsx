@@ -168,7 +168,7 @@ export default function StaffDashboardPage({ profile, onLogout }) {
     <div className="patient-portal staff-portal">
       <aside className="portal-sidebar">
         <a className="portal-brand" href="#overview" aria-label="TuffyHealth Network home">
-          <span className="brand-mark" aria-hidden="true">+</span>
+          <span className="brand-mark" aria-hidden="true" />
           <span><strong>TuffyHealth</strong><small>Staff operations</small></span>
         </a>
 
