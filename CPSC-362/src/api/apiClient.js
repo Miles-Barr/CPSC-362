@@ -52,6 +52,13 @@ export function getDoctorPatientDashboard(patientId) {
   return apiRequest(`/api/doctor/patients/${patientId}/dashboard`);
 }
 
+export function updateDoctorPatientDetails(patientId, details) {
+  return apiRequest(`/api/doctor/patients/${patientId}/details`, {
+    method: "PATCH",
+    body: JSON.stringify(details),
+  });
+}
+
 export function createPrescription(patientId, prescription) {
   return apiRequest(`/api/doctor/patients/${patientId}/prescriptions`, {
     method: "POST",

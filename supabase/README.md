@@ -6,7 +6,9 @@ credentials.
 
 For the current project, open the Supabase SQL editor and run the migrations in
 filename order. Run `202610260001_patient_records.sql` first, followed by
-`202611190001_staff_administration.sql`. A successful run may show **No rows
+`202611190001_staff_administration.sql`,
+`202612070001_doctor_patient_details.sql`, then
+`202612070002_patient_contact_email.sql`. A successful run may show **No rows
 returned** because schema statements do not return table rows.
 
 Afterward, use the Table Editor to confirm these tables exist:
@@ -17,6 +19,7 @@ Afterward, use the Table Editor to confirm these tables exist:
 - `medications` and `prescriptions`
 - `pharmacies` and `patient_pharmacies`
 - `patient_health_summaries`
+- `patient_vitals`
 - `audit_logs`
 
 The migration backfills a `patients` or `doctors` row for existing profiles and
