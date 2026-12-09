@@ -98,8 +98,7 @@ export default function LoginPage({ onLogin, onSignUp }) {
     <main className="auth-shell">
       <aside className="auth-story" aria-label="About the TuffyHealth portal">
         <a className="auth-brand" href="/" aria-label="TuffyHealth home">
-          <span className="auth-brand-mark" aria-hidden="true" />
-          <span>
+<img className="auth-logo" src="/tuffyhealth-logo.png" alt="" />          <span>
             <strong>TuffyHealth</strong>
             <small>Connected care network</small>
           </span>
@@ -132,8 +131,7 @@ export default function LoginPage({ onLogin, onSignUp }) {
       <section className="auth-access" aria-labelledby="login-title">
         <div className="auth-card">
           <a className="auth-brand auth-brand-mobile" href="/" aria-label="TuffyHealth home">
-            <span className="auth-brand-mark" aria-hidden="true" />
-            <span><strong>TuffyHealth</strong><small>Connected care network</small></span>
+<img className="auth-logo" src="/tuffyhealth-logo.png" alt="" />            <span><strong>TuffyHealth</strong><small>Connected care network</small></span>
           </a>
 
           <div className="auth-mode-switch" role="group" aria-label="Account access options">

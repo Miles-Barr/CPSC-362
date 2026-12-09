@@ -203,7 +203,7 @@ export default function DoctorDashboardPage({ profile, onLogout }) {
     <div className="patient-portal doctor-portal">
       <aside className="portal-sidebar">
         <a className="portal-brand" href="#patients" aria-label="TuffyHealth Network home">
-          <span className="brand-mark" aria-hidden="true" />
+          <img className="portal-logo" src="/tuffyhealth-logo.png" alt="" />
           <span>
             <strong>TuffyHealth</strong>
             <small>Clinical portal</small>
